@@ -74,9 +74,13 @@ def vocab_rows(text: str) -> list[tuple[list[str], str]]:
     section = text[start : end if end != -1 else len(text)]
     rows = []
     for line in section.splitlines():
-        if not line.startswith("| ["):
+        # Markdown allows optional outer pipes and arbitrary padding around cells.
+        if "|" not in line:
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        body = line.strip().removeprefix("|").removesuffix("|")
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", body)]
+        if not cells[0].startswith("["):
+            continue
         if len(cells) != 2:
             raise AssertionError(f"Vocabulary row should have two cells: {line}")
         rows.append((local_targets(cells[0]), cells[1]))
@@ -154,6 +158,18 @@ class HelperBehaviour(unittest.TestCase):
         self.assertEqual(vocab_rows(text), [(["a.md", "b.md"], "Holds `x` and `y`.")])
         self.assertEqual(cited_terms("Holds `x` and `y`."), ["x", "y"])
 
+    def test_ces_citations_survive_table_formatting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "card.md").write_text("Fieldwork gate #63.", encoding="utf-8")
+            for row in (
+                "|[card](card.md)|Gate `#630`|",
+                "|  [card](card.md)  |  Gate `#630`  |",
+                r"[card](card.md) | Candidate \| task, gate `#630`",
+            ):
+                with self.subTest(row=row):
+                    text = f"{VOCAB_SECTION}\n\n| Path | What |\n| --- | --- |\n{row}\n"
+                    self.assertEqual(citation_problems(text, root), ["card.md: `#630`"])
 
     def test_unlisted_files_reports_new_file_and_honours_exclusions(self) -> None:
         text = "[README.md](README.md)"
