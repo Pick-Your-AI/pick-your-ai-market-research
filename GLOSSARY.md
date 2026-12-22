@@ -2,7 +2,7 @@
 
 **Branded copies:** [PDF, Word and web page](https://github.com/Pick-Your-AI/Knowledge-Base/tree/main/documents/glossaries/market)
 
-Draft vocabulary mapping for [`#12`](https://github.com/Pick-Your-AI/pick-your-ai-market/issues/12) and [`#14`](https://github.com/Pick-Your-AI/pick-your-ai-market/issues/14), anchored in [INDEX.md](INDEX.md).
+Draft vocabulary mapping for [`#12`](https://github.com/Pick-Your-AI/pick-your-ai-market-research/issues/12) and [`#14`](https://github.com/Pick-Your-AI/pick-your-ai-market-research/issues/14), anchored in [INDEX.md](INDEX.md).
 
 - **Pinned Knowledge-Base reference:** [`dictionary/upper.json`](https://github.com/Pick-Your-AI/Knowledge-Base/blob/2927363c509d91bd800086ca124be5f181ae9a02/dictionary/upper.json) and [`dictionary/terms.json`](https://github.com/Pick-Your-AI/Knowledge-Base/blob/2927363c509d91bd800086ca124be5f181ae9a02/dictionary/terms.json) at commit `2927363c509d91bd800086ca124be5f181ae9a02`.
 - **Status discipline:** Every `term.market.*`, `term.evidence.*`, `term.status.*`, and `term.time.*` proposal below is **`draft`** pending maintainer review and `Knowledge-Base` consolidation. Reused `term.meta.*` and Research-owned `term.*` entries show their current status in `dictionary/terms.json`; reusing a frozen meta definition does not freeze this repository's draft domain vocabulary.
@@ -48,7 +48,7 @@ Definitions below match `dictionary/terms.json` at `2927363c509d91bd800086ca124b
 
 ## 3. Upstream technical concepts referenced here (owned by `pick-your-ai-research`)
 
-`pick-your-ai-market` references technical model, runtime, hardware, and pricing terms only as pointers or chooser context; it does not define or override their canonical schemas.
+`pick-your-ai-market-research` references technical model, runtime, hardware, and pricing terms only as pointers or chooser context; it does not define or override their canonical schemas.
 
 | Existing KB ID | Label | Upper class | KB status | Ownership boundary |
 | --- | --- | --- | --- | --- |
