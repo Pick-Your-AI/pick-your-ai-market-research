@@ -43,16 +43,16 @@ WITNESSES: dict[str, dict[str, str | tuple[str, ...]]] = {
         CONTRIBUTING: "Prefer primary sources",
     },
     "term.evidence.claim": {
-        README: "the supported claim, confidence and limitations",
+        README: "the supported claim, confidence, and limitations",
         OBSERVATION: "`vendor claim` = assertion without that artifact",
     },
     "term.evidence.class": {
-        README: "Distinguish published claims, independent measurements and estimates",
+        README: "Distinguish published claims, independent measurements, and estimates",
         OBSERVATION: "Reserve `participant report` for #63-approved research",
         ROUTE: "Label them `program description`",
     },
     "term.evidence.confidence": {
-        README: "confidence and limitations",
+        README: "confidence, and limitations",
     },
     "term.status.unknown": {
         README: "Unknown means unknown",
@@ -92,7 +92,7 @@ WITNESSES: dict[str, dict[str, str | tuple[str, ...]]] = {
         OBSERVATION: "**Handoff:**",
     },
     "term.market.assignee": {
-        README: "Issue assignees, rather than team membership, identify accepted work owners",
+        README: "issue assignees, rather than team membership, identify accepted work owners",
     },
     "term.market.research_team": {
         README: "teams/lead-maintainers-market-competitive-intelligence",
@@ -232,7 +232,9 @@ class GlossaryCitationsAreExact(unittest.TestCase):
     def test_a_shifted_line_is_caught(self) -> None:
         """A citation one line off must fail, so the check cannot pass vacuously."""
         text = glossary_text().replace(
-            "README.md?plain=1#L64", "README.md?plain=1#L63", 1
+            "README.md?plain=1#L94), [public-observation.md](research/ces-2027/public-observation.md?plain=1#L48)",
+            "README.md?plain=1#L93), [public-observation.md](research/ces-2027/public-observation.md?plain=1#L48)",
+            1,
         )
         self.assertNotEqual(text, glossary_text(), "fixture citation not found")
         problems = citation_problems(text, ROOT)
