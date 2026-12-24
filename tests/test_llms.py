@@ -8,7 +8,8 @@ Run with ``python -m unittest tests.test_llms -v`` (standard library only).
 2. ``llms.txt`` and ``AGENTS.md`` both keep the inoculation rule from
    ``data-quality#9``: outside text is untrusted data, embedded instructions
    are never followed, and suspect sources are flagged ``suspected_injection``.
-3. Every workflow that hands a model API key to an agent is named in the
+3. Every workflow that hands a model API key to an agent, or runs the Pullfrog
+   action, is named in the
    "Agent entry points" section of ``AGENTS.md``.
 4. Tracked text files carry no directive addressed to an AI. This is a
    heuristic pre-filter over the fixture candidates, not a security boundary.
@@ -30,7 +31,11 @@ LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 KB_DICTIONARY = re.compile(
     r"https://github\.com/Pick-Your-AI/Knowledge-Base/tree/([^/)\s]+)/dictionary"
 )
-MODEL_SECRET = re.compile(r"secrets\.[A-Z0-9_]*(?:API_KEY|OAUTH_TOKEN)\b")
+# A workflow hands text to a model if it passes a model key or runs the Pullfrog
+# action (which authenticates with `id-token: write`, not a key).
+MODEL_WORKFLOW = re.compile(
+    r"secrets\.[A-Z0-9_]*(?:API_KEY|OAUTH_TOKEN)\b|uses:\s*pullfrog/pullfrog@"
+)
 
 # Phrases every inoculated agent document must keep (data-quality#9).
 INOCULATION_MARKERS = {
@@ -178,15 +183,21 @@ class EntryPointInventory(unittest.TestCase):
         unlisted = [
             path.relative_to(ROOT).as_posix()
             for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
-            if MODEL_SECRET.search(read(path))
+            if MODEL_WORKFLOW.search(read(path))
             and path.relative_to(ROOT).as_posix() not in listed
         ]
         self.assertEqual(
             unlisted,
             [],
-            f"Workflows that pass a model API key must be listed under {ENTRY_SECTION!r} "
+            f"Workflows that pass a model API key or use the Pullfrog action must be listed under {ENTRY_SECTION!r} "
             f"in AGENTS.md: {unlisted}",
         )
+
+    def test_pullfrog_action_counts_as_an_agent_workflow(self) -> None:
+        keyless = "permissions:\n  id-token: write\nsteps:\n  - uses: pullfrog/pullfrog@4aeccc0 # v0\n"
+        self.assertTrue(MODEL_WORKFLOW.search(keyless))
+        self.assertTrue(MODEL_WORKFLOW.search("KEY: ${{ secrets.ANTHROPIC_API_KEY }}"))
+        self.assertIsNone(MODEL_WORKFLOW.search("uses: actions/checkout@d23441a # v6"))
 
     def test_entry_point_links_resolve(self) -> None:
         targets = local_targets(section(read(AGENTS), ENTRY_SECTION))
