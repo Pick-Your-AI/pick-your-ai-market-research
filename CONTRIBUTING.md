@@ -46,7 +46,7 @@ An operator with read access must refresh the private snapshot before resolving:
 
 ```sh
 python /path/to/org-checkout/governance/router.py refresh --policy /path/to/org-checkout/governance/escalation-policy.json --snapshot /private/path/routing-snapshot.json --status /private/path/routing-status.json
-python /path/to/org-checkout/governance/router.py resolve --policy /path/to/org-checkout/governance/escalation-policy.json --snapshot /private/path/routing-snapshot.json --repo Pick-Your-AI/pick-your-ai-market --max-age-seconds 86400 --status /private/path/routing-status.json
+python /path/to/org-checkout/governance/router.py resolve --policy /path/to/org-checkout/governance/escalation-policy.json --snapshot /private/path/routing-snapshot.json --repo Pick-Your-AI/pick-your-ai-market-research --max-age-seconds 86400 --status /private/path/routing-status.json
 ```
 
 Here `86400` is an **operator-selected example**, not an approved default. Select
