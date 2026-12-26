@@ -24,7 +24,12 @@ HREF = re.compile(r"""(?:href|src)=["']([^"']+)["']""")
 SKIP = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.I)
 LINE_ANCHOR = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^([ \t]*)(`{3,}|~{3,})[ \t]*$")
+ANCHOR_TAG = re.compile(r"""<a\b((?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*)>""", re.I)
+HTML_ATTR = re.compile(
+    r"""([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?"""
+)
 CONFLICT = re.compile(r"^(?:<{7}|>{7})(?: |$)")
 
 
@@ -32,6 +37,68 @@ def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(root), "ls-files"], check=True,
                          capture_output=True, text=True).stdout
     return [line for line in out.splitlines() if line]
+
+
+def unfenced_lines(text: str):
+    """Yield (line_number, line) outside CommonMark fenced code blocks."""
+    fence: tuple[str, int, int] | None = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if fence is not None:
+            fence_char, fence_len, open_indent = fence
+            m = FENCE_CLOSE.match(line)
+            if (m and m.group(2)[0] == fence_char
+                    and len(m.group(2)) >= fence_len
+                    and len(m.group(1).expandtabs(4)) <= open_indent + 3):
+                fence = None
+            continue
+        m = FENCE_OPEN.match(line)
+        if m:
+            indent, marker, info = m.group(1), m.group(2), m.group(3)
+            if marker[0] != "`" or "`" not in info:
+                fence = (marker[0], len(marker), len(indent.expandtabs(4)))
+                continue
+        yield number, line
+
+
+def strip_inline_code(line: str) -> str:
+    """Replace CommonMark inline code spans (matching exact backtick runs) with spaces."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n and line[i + 1] in ("\\", "`"):
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if ch != "`":
+            out.append(ch)
+            i += 1
+            continue
+        end = i
+        while end < n and line[end] == "`":
+            end += 1
+        tick_len = end - i
+        j = end
+        close_end = -1
+        while j < n:
+            if line[j] == "`":
+                k = j
+                while k < n and line[k] == "`":
+                    k += 1
+                if k - j == tick_len:
+                    close_end = k
+                    break
+                j = k
+            else:
+                j += 1
+        if close_end != -1:
+            out.append(" ")
+            i = close_end
+        else:
+            out.append(line[i:end])
+            i = end
+    return "".join(out)
 
 
 def slug(text: str) -> str:
@@ -46,35 +113,27 @@ def slug(text: str) -> str:
 def anchors(path: Path) -> set[str]:
     found: set[str] = set()
     seen: dict[str, int] = {}
-    fenced = False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
+    text = path.read_text(encoding="utf-8")
+    for _, line in unfenced_lines(text):
         m = HEADING.match(line)
-        if not m:
-            continue
-        base = slug(m.group(2))
-        n = seen.get(base, 0)
-        seen[base] = n + 1
-        found.add(base if n == 0 else f"{base}-{n}")
-    for m in re.finditer(r"""<a\s+(?:name|id)=["']([^"']+)["']""",
-                         path.read_text(encoding="utf-8")):
-        found.add(m.group(1))
+        if m:
+            base = slug(m.group(2))
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            found.add(base if n == 0 else f"{base}-{n}")
+        stripped = strip_inline_code(line)
+        for tag in ANCHOR_TAG.finditer(stripped):
+            for attr in HTML_ATTR.finditer(tag.group(1)):
+                if attr.group(1).lower() in ("id", "name"):
+                    val = attr.group(2) or attr.group(3) or attr.group(4) or ""
+                    if val:
+                        found.add(val.lower())
     return found
 
 
 def link_targets(text: str):
-    fenced = False
-    for number, line in enumerate(text.splitlines(), 1):
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
-        stripped = re.sub(r"`[^`]*`", "", line)
+    for number, line in unfenced_lines(text):
+        stripped = strip_inline_code(line)
         for m in LINK.finditer(stripped):
             yield number, m.group(1) or m.group(2)
         for m in HREF.finditer(stripped):

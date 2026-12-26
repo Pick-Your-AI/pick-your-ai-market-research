@@ -100,6 +100,162 @@ class CheckDocsTests(unittest.TestCase):
         errors = self.run_check({"README.md": "[up](../outside.md)\n"})
         self.assertEqual(errors, ["README.md:1: link leaves the repository: ../outside.md"])
 
+    def test_nested_longer_backtick_fence_ignores_inner_fence(self):
+        doc = (
+            "````markdown\n"
+            "```\n"
+            "[fake1](missing1.md)\n"
+            "```\n"
+            "[fake2](missing2.md)\n"
+            "````\n"
+            "[real](missing3.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, ["README.md:7: missing link target: missing3.md"])
+
+    def test_longer_closing_fence_and_trailing_spaces_close_fence(self):
+        doc = (
+            "```\n"
+            "[fake1](missing1.md)\n"
+            "`````\n"
+            "[real1](missing2.md)\n"
+            "~~~\n"
+            "[fake2](missing3.md)\n"
+            "~~~   \n"
+            "[real2](missing4.md)\n"
+        )
+        self.assertEqual(
+            list(check_docs.link_targets(doc)),
+            [(4, "missing2.md"), (8, "missing4.md")],
+        )
+
+    def test_mismatched_fence_chars_info_strings_and_indented_closers(self):
+        doc = (
+            "~~~markdown\n"
+            "```\n"
+            "[fake1](missing1.md)\n"
+            "```\n"
+            "[fake2](missing2.md)\n"
+            "~~~\n"
+            "[real1](missing3.md)\n"
+            "```markdown\n"
+            "~~~~\n"
+            "[fake3](missing4.md)\n"
+            "```python\n"
+            "[fake4](missing5.md)\n"
+            "    ```\n"
+            "[fake5](missing6.md)\n"
+            "```\n"
+            "[real2](missing7.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, [
+            "README.md:7: missing link target: missing3.md",
+            "README.md:16: missing link target: missing7.md",
+        ])
+
+    def test_nested_fences_do_not_expose_code_headings_as_anchors(self):
+        errors = self.run_check({
+            "README.md": "[a](g.md#inner-heading) [b](g.md#tilde-heading)\n",
+            "g.md": (
+                "````markdown\n"
+                "```\n"
+                "## Inner heading\n"
+                "```\n"
+                "````\n"
+                "~~~markdown\n"
+                "## Tilde heading\n"
+                "~~~\n"
+            ),
+        })
+        self.assertEqual(errors, [
+            "README.md:1: missing heading anchor: g.md#inner-heading",
+            "README.md:1: missing heading anchor: g.md#tilde-heading",
+        ])
+
+    def test_multi_backtick_inline_code_is_ignored(self):
+        doc = (
+            "``[fake1](missing1.md)``\n"
+            "``use `ticks` and [fake2](missing2.md)``\n"
+            "``use ```triple``` and [fake3](missing3.md)``\n"
+            "text ```[fake4](missing4.md)``` more\n"
+            "``<a href=\"missing5.md\">x</a>``\n"
+            "``[fake6](missing6.md)`` and [real](broken.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, ["README.md:6: missing link target: broken.md"])
+
+    def test_inline_code_unmatched_backticks_escapes_and_link_text(self):
+        doc = (
+            "Use `` then [real1](missing1.md) and `[ignored](nope1.md)`\n"
+            "\\`[real2](missing2.md)`\n"
+            "\\\\`[ignored](nope2.md)`\n"
+            "`path\\` and [real3](missing3.md)\n"
+            "[`code`](missing4.md) and [`` `code` ``](missing5.md)\n"
+            "[not-a-link]`code`(missing6.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, [
+            "README.md:1: missing link target: missing1.md",
+            "README.md:2: missing link target: missing2.md",
+            "README.md:4: missing link target: missing3.md",
+            "README.md:5: missing link target: missing4.md",
+            "README.md:5: missing link target: missing5.md",
+        ])
+
+    def test_leading_inline_triple_backticks_do_not_open_fence(self):
+        doc = (
+            "```inline```\n"
+            "```[fake](nope.md)``` and [same-line](missing1.md)\n"
+            "[later](missing2.md)\n"
+            "````quad````\n"
+            "``` info with `tick\n"
+            "[after-info](missing3.md)\n"
+            "~~~ ```\n"
+            "[inside-tilde](nope2.md)\n"
+            "~~~\n"
+            "## Heading After Inline\n"
+            "[ok](#heading-after-inline)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, [
+            "README.md:2: missing link target: missing1.md",
+            "README.md:3: missing link target: missing2.md",
+            "README.md:6: missing link target: missing3.md",
+        ])
+
+    def test_mixed_case_html_anchors_match_case_insensitively(self):
+        target = (
+            "<a id=\"CES-2027\"></a>\n"
+            "<a name='FooBar'></a>\n"
+            "<A ID=\"UpperTag\"></A>\n"
+            "<a class=\"anchor\" id=\"WithClass\"></a>\n"
+            "<a id=\"FirstId\" name=\"SecondName\"></a>\n"
+            "## Section <a id=\"InlineAnchor\"></a>\n"
+            "<a href=\"g.md?id='NotAnAnchor'\">link</a>\n"
+            "<a data-id=\"NotAnAnchor2\"></a>\n"
+            "`<a id=\"code-span-anchor\"></a>`\n"
+            "```html\n"
+            "<a id=\"fenced-anchor\"></a>\n"
+            "```\n"
+        )
+        readme = (
+            "[1](g.md#CES-2027) [2](g.md#ces-2027) "
+            "[3](g.md#FooBar) [4](g.md#foobar) "
+            "[5](g.md#uppertag) [6](g.md#UpperTag) "
+            "[7](g.md#withclass) [8](g.md#firstid) [9](g.md#secondname) "
+            "[10](g.md#section) [11](g.md#inlineanchor) [12](g.md#InlineAnchor)\n"
+            "[b1](g.md#notananchor) [b2](g.md#notananchor2) "
+            "[b3](g.md#code-span-anchor) [b4](g.md#fenced-anchor)\n"
+        )
+        errors = self.run_check({"README.md": readme, "g.md": target})
+        self.assertEqual(errors, [
+            "README.md:2: missing heading anchor: g.md#notananchor",
+            "README.md:2: missing heading anchor: g.md#notananchor2",
+            "README.md:2: missing heading anchor: g.md#code-span-anchor",
+            "README.md:2: missing heading anchor: g.md#fenced-anchor",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
