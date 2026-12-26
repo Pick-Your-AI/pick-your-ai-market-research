@@ -26,7 +26,10 @@ LINE_ANCHOR = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^([ \t]*)(`{3,}|~{3,})[ \t]*$")
-ANCHOR_TAG = re.compile(r"""<a\b((?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*)>""", re.I)
+LIST_ITEM = re.compile(r"^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)")
+TABLE_ROW = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+ANCHOR_TAG = re.compile(r"""<a\s((?:[^>"']|"[^"]*"|'[^']*')*)>""", re.I)
 HTML_ATTR = re.compile(
     r"""([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?"""
 )
@@ -39,36 +42,41 @@ def tracked_files(root: Path) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
-def unfenced_lines(text: str):
-    """Yield (line_number, line) outside CommonMark fenced code blocks."""
+def strip_fences(text: str) -> str:
+    """Replace CommonMark fenced code block lines with empty lines."""
+    out: list[str] = []
     fence: tuple[str, int, int] | None = None
-    for number, line in enumerate(text.splitlines(), 1):
+    for line in text.splitlines():
         if fence is not None:
-            fence_char, fence_len, open_indent = fence
+            fence_char, fence_len, max_close_indent = fence
             m = FENCE_CLOSE.match(line)
             if (m and m.group(2)[0] == fence_char
                     and len(m.group(2)) >= fence_len
-                    and len(m.group(1).expandtabs(4)) <= open_indent + 3):
+                    and len(m.group(1).expandtabs(4)) <= max_close_indent):
                 fence = None
+            out.append("")
             continue
         m = FENCE_OPEN.match(line)
         if m:
             indent, marker, info = m.group(1), m.group(2), m.group(3)
             if marker[0] != "`" or "`" not in info:
-                fence = (marker[0], len(marker), len(indent.expandtabs(4)))
+                open_indent = len(indent.expandtabs(4))
+                fence = (marker[0], len(marker), max(3, open_indent))
+                out.append("")
                 continue
-        yield number, line
+        out.append(line)
+    return "\n".join(out)
 
 
-def strip_inline_code(line: str) -> str:
-    """Replace CommonMark inline code spans (matching exact backtick runs) with spaces."""
+def strip_inline_code(text: str) -> str:
+    """Replace CommonMark inline code spans with spaces while preserving newlines."""
     out: list[str] = []
     i = 0
-    n = len(line)
+    n = len(text)
     while i < n:
-        ch = line[i]
-        if ch == "\\" and i + 1 < n and line[i + 1] in ("\\", "`"):
-            out.append(line[i : i + 2])
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in ("\\", "`"):
+            out.append(text[i : i + 2])
             i += 2
             continue
         if ch != "`":
@@ -76,15 +84,15 @@ def strip_inline_code(line: str) -> str:
             i += 1
             continue
         end = i
-        while end < n and line[end] == "`":
+        while end < n and text[end] == "`":
             end += 1
         tick_len = end - i
         j = end
         close_end = -1
         while j < n:
-            if line[j] == "`":
+            if text[j] == "`":
                 k = j
-                while k < n and line[k] == "`":
+                while k < n and text[k] == "`":
                     k += 1
                 if k - j == tick_len:
                     close_end = k
@@ -93,12 +101,39 @@ def strip_inline_code(line: str) -> str:
             else:
                 j += 1
         if close_end != -1:
-            out.append(" ")
+            newlines = text.count("\n", i, close_end)
+            out.append("\n".join(" " for _ in range(newlines + 1)))
             i = close_end
         else:
-            out.append(line[i:end])
+            out.append(text[i:end])
             i = end
     return "".join(out)
+
+
+def strip_inline_code_blocks(text: str) -> str:
+    """Strip inline code spans per block, preserving 1-based line numbers."""
+    out: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            out.append(strip_inline_code("\n".join(buf)))
+            buf.clear()
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            out.append(line)
+        elif HEADING.match(line) or TABLE_ROW.match(line) or THEMATIC_BREAK.match(line):
+            flush()
+            out.append(strip_inline_code(line))
+        elif LIST_ITEM.match(line):
+            flush()
+            buf.append(line)
+        else:
+            buf.append(line)
+    flush()
+    return "\n".join(out)
 
 
 def slug(text: str) -> str:
@@ -113,16 +148,18 @@ def slug(text: str) -> str:
 def anchors(path: Path) -> set[str]:
     found: set[str] = set()
     seen: dict[str, int] = {}
-    text = path.read_text(encoding="utf-8")
-    for _, line in unfenced_lines(text):
+    unfenced = strip_fences(path.read_text(encoding="utf-8"))
+    for line in unfenced.splitlines():
         m = HEADING.match(line)
-        if m:
-            base = slug(m.group(2))
-            n = seen.get(base, 0)
-            seen[base] = n + 1
-            found.add(base if n == 0 else f"{base}-{n}")
-        stripped = strip_inline_code(line)
-        for tag in ANCHOR_TAG.finditer(stripped):
+        if not m:
+            continue
+        base = slug(m.group(2))
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        found.add(base if n == 0 else f"{base}-{n}")
+    stripped = strip_inline_code_blocks(unfenced)
+    for block in re.split(r"\n[ \t]*\n", stripped):
+        for tag in ANCHOR_TAG.finditer(block):
             for attr in HTML_ATTR.finditer(tag.group(1)):
                 if attr.group(1).lower() in ("id", "name"):
                     val = attr.group(2) or attr.group(3) or attr.group(4) or ""
@@ -132,11 +169,11 @@ def anchors(path: Path) -> set[str]:
 
 
 def link_targets(text: str):
-    for number, line in unfenced_lines(text):
-        stripped = strip_inline_code(line)
-        for m in LINK.finditer(stripped):
+    stripped = strip_inline_code_blocks(strip_fences(text))
+    for number, line in enumerate(stripped.splitlines(), 1):
+        for m in LINK.finditer(line):
             yield number, m.group(1) or m.group(2)
-        for m in HREF.finditer(stripped):
+        for m in HREF.finditer(line):
             yield number, m.group(1)
 
 
