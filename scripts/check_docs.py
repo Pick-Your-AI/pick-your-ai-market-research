@@ -7,36 +7,68 @@ Checks:
 - every #anchor to a Markdown heading exists in the target file;
 - no line has trailing whitespace and no merge-conflict marker is left.
 
-Links to other hosts and other repositories are not fetched.
-Uses only the Python standard library. Exit 0 when clean, 1 when not.
+Links, headings and HTML anchors in code or comments do not count, as on GitHub. Headings
+written as raw <h2> tags are not seen. Links to other hosts and other repositories are not
+fetched. Uses only the Python standard library. Exit 0 when clean, 1 when not.
 """
 from __future__ import annotations
 
 import argparse
+import html
 import re
 import subprocess
 import sys
 import urllib.parse
+from html.parser import HTMLParser
 from pathlib import Path
 
-LINK = re.compile(r"!?\[[^\]]*\]\(\s*(?:<([^<>\n]+)>|([^)\s]+))(?:\s+\"[^\"]*\")?\s*\)")
-HREF = re.compile(r"""(?:href|src)=["']([^"']+)["']""")
 SKIP = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.I)
 LINE_ANCHOR = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
-HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
-BLOCKQUOTE_MARKER = re.compile(r"^ {0,3}> ?")
-LIST_MARKER = re.compile(r"^( {0,3})([-+*]|(\d{1,9})[.)])(?:( +)(.*)|)$")
-ATX_HEADING_OPEN = re.compile(r"^ {0,3}#{1,6}(?: +|$)")
-SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+) *$")
-FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
-FENCE_CLOSE = re.compile(r"^( {0,3})(`{3,}|~{3,}) *$")
-THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$")
-TABLE_DELIM_CELL = re.compile(r"^ *:?-+:? *$")
-ANCHOR_TAG = re.compile(r"""<a\s((?:[^>"']|"[^"]*"|'[^']*')*)>""", re.I)
-HTML_ATTR = re.compile(
-    r"""([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?"""
-)
 CONFLICT = re.compile(r"^(?:<{7}|>{7})(?: |$)")
+
+# How CommonMark (https://spec.commonmark.org/0.31.2/) and GitHub tables tell a real link, heading
+# or HTML anchor from one inside a code block, a code span or a comment.
+MARKERS = re.compile(r"(?:\d+[.)]|\W)*")  # everything before the first word of a line
+QUOTE = re.compile(r" {0,3}> ?")
+ITEM = re.compile(r"( {0,3}(?:[-+*]|([0-9]{1,9})[.)]))(?: {1,4}(?=\S)| |$)")
+RULE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
+HEADING = re.compile(r" {0,3}#{1,6}(?=[ \t]|$)(.*?)(?:[ \t]+#+)?[ \t]*$")
+UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *$")
+FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})")
+DELIMITER_ROW = re.compile(r" {0,3}\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$")
+ATTRIBUTE = r"""\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""
+TAG = rf"<[a-z][a-z0-9-]*(?:{ATTRIBUTE})*\s*/?>|</[a-z][a-z0-9-]*\s*>"
+HTML_ENDS = {  # what starts each kind of HTML block, and what ends it
+    r"<(?:script|pre|style|textarea)(?:\s|>|$)": r"</(?:script|pre|style|textarea)>",
+    r"<!--": r"-->",
+    r"<\?": r"\?>",
+    r"<![a-z]": r">",
+    r"<!\[CDATA\[": r"\]\]>",
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
+    r"details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|"
+    r"head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|"
+    r"option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
+    r"(?:\s|/?>|$)": r"^\s*$",
+    rf"(?:{TAG})\s*$": r"^\s*$",  # any other tag alone on its line, but not inside a paragraph
+}
+HTML_BLOCKS = [(re.compile(rf" {{0,3}}(?:{first})", re.A | re.I), re.compile(last, re.I))
+               for first, last in HTML_ENDS.items()]
+# A link target: <in angle brackets>, or without spaces and with its parentheses in pairs.
+CHAR = r"\\\S|[^\s\\()]"
+DEST = rf"(?P<dest><(?:\\.|[^\\<>\n])*>|(?!<)(?:{CHAR}|\((?:{CHAR}|\((?:{CHAR})*\))*\))+)"
+TITLE = r"""(?:\s+(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*'|\((?:\\.|[^\\()])*\)))?"""
+LABEL = r"\[((?:\\.|[^\\\[\]])*)\]"
+TARGET = re.compile(rf"\(\s*(?:{DEST}{TITLE}\s*)?\)", re.A | re.S)
+REFERENCE = re.compile(LABEL, re.S)
+# "[label]: target", but not the footnote "[^1]: text".
+DEFINITION = re.compile(rf"(?!\[\^|\[\s*\]){LABEL}:\s*{DEST}{TITLE}[ \t]*(?:\n|$)", re.A | re.S)
+TOKEN = re.compile(
+    r"\\[!-/:-@\[-`{-~]|&#?\w+;"  # an escaped character or an entity
+    r"|(?P<ticks>`+)(?:(?!`)(?P<code>.*?)(?<!`)(?P=ticks)(?!`))?"  # code, or stray backticks
+    r"|<[a-z][a-z0-9+.-]{1,31}:[^\s<>]*>"  # <https://...>
+    rf"|(?P<html>{TAG}|<!--(?:-?>|.*?-->)|<\?.*?\?>|<![a-z][^>]*>|<!\[CDATA\[.*?\]\]>)"
+    r"|!?\[|\]", re.A | re.I | re.S)
+EMPHASIS = re.compile(r"(?<!\w)(_+)(?=[^\s_])(.*?)(?<=[^\s_])\1(?!\w)", re.S)
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -45,399 +77,210 @@ def tracked_files(root: Path) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
-def _match_containers(
-    expanded: str, containers: list[tuple[str, int, bool]]
-) -> tuple[list[tuple[str, int, bool]], str]:
-    """Match open CommonMark blockquote/list containers against a tab-expanded line."""
-    pos = 0
-    matched: list[tuple[str, int, bool]] = []
-    for kind, req_indent, saw_content in containers:
-        rest = expanded[pos:]
-        if kind == "quote":
-            m = BLOCKQUOTE_MARKER.match(rest)
-            if not m:
-                break
-            pos += m.end()
-            matched.append((kind, req_indent, True))
-        else:
-            if not rest.strip():
-                if not saw_content:
-                    break
-                pos = len(expanded)
-                matched.append((kind, req_indent, True))
-                continue
-            spaces = len(rest) - len(rest.lstrip(" "))
-            if spaces < req_indent:
-                break
-            pos += req_indent
-            matched.append((kind, req_indent, True))
-    return matched, expanded[pos:]
-
-
-def _parse_list_marker(
-    rest: str, interrupting_para: bool
-) -> tuple[int, bool, str] | None:
-    """Parse a CommonMark list marker at the start of a tab-expanded line slice."""
-    m = LIST_MARKER.match(rest)
-    if not m:
-        return None
-    leading, marker, digits, spaces, after = (
-        m.group(1), m.group(2), m.group(3), m.group(4) or "", m.group(5) or ""
-    )
-    is_empty = not after.strip()
-    if interrupting_para:
-        if is_empty:
-            return None
-        if digits is not None and int(digits) != 1:
-            return None
-    base = len(leading) + len(marker)
-    if is_empty:
-        return base + 1, False, ""
-    if len(spaces) >= 5:
-        return base + 1, True, spaces[1:] + after
-    return base + len(spaces), True, after
-
-
-def _open_fence(rest: str) -> tuple[str, int] | None:
-    """Return (fence_char, fence_len) if `rest` opens a CommonMark fenced code block."""
-    m = FENCE_OPEN.match(rest)
-    if not m:
-        return None
-    marker, info = m.group(2), m.group(3)
-    if marker[0] == "`" and "`" in info:
-        return None
-    return marker[0], len(marker)
-
-
-def _unescaped_pipes(text: str) -> list[int]:
-    return [
-        i for i, ch in enumerate(text)
-        if ch == "|" and (i == 0 or text[i - 1] != "\\")
-    ]
-
-
-def _split_table_cells(text: str) -> list[str]:
-    s = text.strip()
-    pipes = _unescaped_pipes(s)
-    start = 1 if pipes and pipes[0] == 0 else 0
-    end = len(s) - 1 if pipes and pipes[-1] == len(s) - 1 and len(s) - 1 >= start else len(s)
-    inner_pipes = [p for p in pipes if start <= p < end]
-    cells: list[str] = []
-    pos = start
-    for p in inner_pipes:
-        cells.append(s[pos:p])
-        pos = p + 1
-    cells.append(s[pos:end])
-    return cells
-
-
-def _table_delimiter_count(rest: str) -> int:
-    """Return column count if `rest` is a valid GFM table delimiter row, else 0."""
-    if rest.startswith("    "):
-        return 0
-    if _parse_list_marker(rest, interrupting_para=True) is not None:
-        return 0
-    s = rest.strip()
-    if not _unescaped_pipes(s):
-        return 0
-    cells = _split_table_cells(s)
-    if not cells or not all(TABLE_DELIM_CELL.match(cell) for cell in cells):
-        return 0
-    return len(cells)
-
-
-def _starts_gfm_table(
-    lines: list[str],
-    index: int,
-    containers: list[tuple[str, int, bool]],
-    header_rest: str,
-) -> bool:
-    """Return True if `lines[index]` and `lines[index + 1]` begin a GFM table."""
-    if index + 1 >= len(lines):
-        return False
-    next_matched, next_rest = _match_containers(
-        lines[index + 1].expandtabs(4), containers
-    )
-    if len(next_matched) != len(containers):
-        return False
-    delim_cols = _table_delimiter_count(next_rest)
-    return bool(delim_cols and len(_split_table_cells(header_rest)) == delim_cols)
-
-
-def _strip_table_row_inline_code(line: str) -> str:
-    """Strip inline code spans within each cell of a GFM table row."""
-    pipes = _unescaped_pipes(line)
-    if not pipes:
-        return strip_inline_code(line)
-    parts: list[str] = []
-    pos = 0
-    for p in pipes:
-        parts.append(strip_inline_code(line[pos:p]))
-        parts.append("|")
-        pos = p + 1
-    parts.append(strip_inline_code(line[pos:]))
-    return "".join(parts)
-
-
-def _open_line_blocks(
-    rest: str, all_matched: bool, in_para: bool
-) -> tuple[list[tuple[str, int, bool]], str, str | None, tuple[str, int] | None]:
-    """Parse newly opened containers and any leaf block marker from `rest`."""
-    new_containers: list[tuple[str, int, bool]] = []
-    cur = rest
-    interrupting_para = all_matched and in_para
-    while True:
-        if not cur.strip():
-            return new_containers, cur, "blank", None
-        if cur.startswith("    "):
-            if new_containers or not in_para:
-                return new_containers, cur, "indented", None
-            return new_containers, cur, None, None
-        m = BLOCKQUOTE_MARKER.match(cur)
-        if m:
-            new_containers.append(("quote", 0, True))
-            cur = cur[m.end():]
-            interrupting_para = False
-            continue
-        if THEMATIC_BREAK.match(cur):
-            return new_containers, cur, "break", None
-        parsed_list = _parse_list_marker(cur, interrupting_para)
-        if parsed_list is not None:
-            req_indent, saw_content, cur = parsed_list
-            new_containers.append(("list", req_indent, saw_content))
-            interrupting_para = False
-            continue
-        opened_fence = _open_fence(cur)
-        if opened_fence is not None:
-            return new_containers, cur, "fence", opened_fence
-        if ATX_HEADING_OPEN.match(cur):
-            return new_containers, cur, "heading", None
-        if all_matched and not new_containers and in_para and SETEXT_UNDERLINE.match(cur):
-            return new_containers, cur, "setext", None
-        return new_containers, cur, None, None
-
-
-def _continues_gfm_table(rest: str) -> bool:
-    """Return True if a non-blank line slice continues an open GFM table."""
-    if not rest.strip():
-        return False
-    new_c, _cur, leaf_kind, _f = _open_line_blocks(
-        rest, all_matched=True, in_para=False
-    )
-    return not new_c and leaf_kind is None
-
-
-def strip_inline_code(text: str) -> str:
-    """Replace CommonMark inline code spans with spaces while preserving newlines."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\" and i + 1 < n and text[i + 1] in ("\\", "`"):
-            out.append(text[i : i + 2])
-            i += 2
-            continue
-        if ch != "`":
-            out.append(ch)
-            i += 1
-            continue
-        end = i
-        while end < n and text[end] == "`":
-            end += 1
-        tick_len = end - i
-        j = end
-        close_end = -1
-        while j < n:
-            if text[j] == "`":
-                k = j
-                while k < n and text[k] == "`":
-                    k += 1
-                if k - j == tick_len:
-                    close_end = k
-                    break
-                j = k
-            else:
-                j += 1
-        if close_end != -1:
-            newlines = text.count("\n", i, close_end)
-            out.append("\n".join(" " for _ in range(newlines + 1)))
-            i = close_end
-        else:
-            out.append(text[i:end])
-            i = end
-    return "".join(out)
-
-
-def _strip_code(text: str, *, strip_inline: bool) -> str:
-    """Strip CommonMark fenced code blocks and optionally inline code spans."""
-    lines = text.splitlines()
-    out: list[str] = []
-    buf: list[str] = []
-    containers: list[tuple[str, int, bool]] = []
-    fence: tuple[str, int] | None = None
-    in_para = False
-    in_table = False
-    table_delim_pending = False
-
-    def flush() -> None:
-        if buf:
-            joined = "\n".join(buf)
-            out.append(strip_inline_code(joined) if strip_inline else joined)
-            buf.clear()
-
-    def emit_line(line: str, *, table_row: bool = False, strip_span: bool = False) -> None:
-        if not strip_inline:
-            out.append(line)
-        elif table_row:
-            out.append(_strip_table_row_inline_code(line))
-        elif strip_span:
-            out.append(strip_inline_code(line))
-        else:
-            out.append(line)
-
-    for i, raw_line in enumerate(lines):
-        expanded = raw_line.expandtabs(4)
-        matched, rest = _match_containers(expanded, containers)
-        all_matched = len(matched) == len(containers)
-
-        if fence is not None:
-            if all_matched:
-                containers = matched
-                fence_char, fence_len = fence
-                m = FENCE_CLOSE.match(rest)
-                if m and m.group(2)[0] == fence_char and len(m.group(2)) >= fence_len:
-                    fence = None
-                out.append("")
-                continue
-            containers = matched
-            fence = None
-            in_para = False
-            all_matched = True
-
-        if in_table:
-            if table_delim_pending:
-                table_delim_pending = False
-                containers = matched
-                out.append(raw_line)
-                continue
-            if all_matched and _continues_gfm_table(rest):
-                containers = matched
-                emit_line(raw_line, table_row=True)
-                continue
-            in_table = False
-            containers = matched
-            all_matched = True
-
-        if not rest.strip():
-            flush()
-            containers = matched
-            in_para = False
-            out.append(raw_line)
-            continue
-
-        new_containers, cur_rest, leaf_kind, opened_fence = _open_line_blocks(
-            rest, all_matched, in_para
-        )
-        if leaf_kind == "fence":
-            flush()
-            containers = matched + new_containers
-            fence = opened_fence
-            in_para = False
-            out.append("")
-            continue
-        if (leaf_kind is None
-                and (all_matched or new_containers or not in_para)
-                and _starts_gfm_table(lines, i, matched + new_containers, cur_rest)):
-            flush()
-            containers = matched + new_containers
-            in_para = False
-            in_table = True
-            table_delim_pending = True
-            emit_line(raw_line, table_row=True)
-            continue
-
-        if leaf_kind == "setext":
-            flush()
-            containers = matched
-            in_para = False
-            out.append(raw_line)
-        elif leaf_kind is not None:
-            flush()
-            containers = matched + new_containers
-            in_para = False
-            emit_line(raw_line, strip_span=True)
-        elif new_containers:
-            flush()
-            containers = matched + new_containers
-            in_para = True
-            buf.append(raw_line)
-        elif all_matched:
-            containers = matched
-            in_para = True
-            buf.append(raw_line)
-        elif in_para:
-            buf.append(raw_line)
-        else:
-            flush()
-            containers = matched
-            in_para = True
-            buf.append(raw_line)
-
-    flush()
-    return "\n".join(out)
-
-
-def strip_fences(text: str) -> str:
-    """Replace CommonMark fenced code block lines with empty lines."""
-    return _strip_code(text, strip_inline=False)
-
-
-def strip_inline_code_blocks(text: str) -> str:
-    """Strip fenced code blocks and per-block inline code spans, preserving line numbers."""
-    return _strip_code(text, strip_inline=True)
-
-
 def slug(text: str) -> str:
     """GitHub heading anchor: lower case, drop punctuation, spaces to '-'."""
-    text = re.sub(r"<[^>]+>", "", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = text.replace("`", "").strip().lower()
-    text = re.sub(r"[^\w\- ]", "", text)
-    return text.replace(" ", "-")
+    return re.sub(r" *\n|[^\w\- ]", "", text.lower()).replace(" ", "-")
+
+
+class Tags(HTMLParser):
+    """Find the link targets and <a> names in raw HTML that starts on the given line."""
+
+    def __init__(self, source: str, line: int) -> None:
+        super().__init__()
+        self.lineno = line
+        self.found: list[tuple[int, str, str]] = []
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if value and name in ("href", "src"):
+                self.found.append((self.getpos()[0], "link", value))
+            elif value and tag == "a" and name in ("id", "name"):
+                self.found.append((self.getpos()[0], "id", value))
+
+
+def unescape(text: str) -> str:
+    return re.sub(r"\\([!-/:-@\[-`{-~])|&#?\w+;", lambda m: m[1] or html.unescape(m[0]), text)
+
+
+def address(dest: str) -> str:
+    """The URL or path that a DEST stands for."""
+    return unescape(dest[1:-1] if dest[0] == "<" else dest)
+
+
+def fold(label: str) -> str:
+    """Labels match without regard to case and spacing."""
+    return " ".join(label.split()).casefold()
+
+
+def cells(row: str) -> list[str]:
+    """Split a table row at its pipes; the outer ones are optional and hold no cell."""
+    found = [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row.strip())]
+    return found[found[0] == "":len(found) - (found[-1] == "")]
+
+
+def blocks(text: str) -> list[tuple[str, int, list[str]]]:
+    """List (kind, line number, lines) of each paragraph, heading, table cell and HTML block."""
+    found: list[tuple[str, int, list[str]]] = []
+    containers: list[re.Pattern[str]] = []  # the open quotes and list items: how each goes on
+    kind, lines = "", []  # the open block: a paragraph, table, code or html
+    width = 0  # the columns of an open table
+    end = None  # the pattern that ends open code or html
+    empty = -1  # the line of the last list item that starts without text
+    for number, line in enumerate(text.split("\n"), 1):
+        start = MARKERS.match(line).end()
+        rest, depth = line[:start].expandtabs(4) + line[start:], 0
+        while depth < len(containers) and (m := containers[depth].match(rest)):
+            rest, depth = rest[m.end():], depth + 1
+        if empty == number - 1 and not rest.strip():  # that item ends at a second blank line
+            depth = min(depth, len(containers) - 1)
+        lazy = depth < len(containers)  # the marker or indentation of a container is missing
+        if kind in ("code", "html") and not lazy:
+            lines.append(rest)
+            if end.search(rest):
+                kind = ""
+            continue
+        paragraph = kind == "paragraph"
+        while not rest.startswith("    "):  # new quotes and list items
+            if m := QUOTE.match(rest):
+                container = QUOTE
+            elif RULE.match(rest) or not (m := ITEM.match(rest)):
+                break
+            else:
+                blank = not rest[m.end():].strip()
+                if paragraph and not lazy and (blank or int(m[2] or 1) != 1):
+                    break  # only an item with text and number 1 interrupts a paragraph
+                container = re.compile(r" {%d}|\s*$" % max(m.end(), m.end(1) + 1))
+                empty = number if blank else -1
+            containers[depth:] = [container]
+            rest, depth, kind, paragraph = rest[m.end():], depth + 1, "", False
+        if not rest.strip():
+            kind = ""
+        elif rest.startswith("    "):  # indented code, unless it goes on a paragraph
+            if paragraph:
+                lines.append(rest.lstrip())
+            else:
+                kind = ""
+        elif paragraph and not lazy and UNDERLINE.match(rest):
+            found[-1] = ("underlined", *found[-1][1:])
+            kind = ""
+        elif m := HEADING.match(rest):
+            found.append(("heading", number, [m[1].strip()]))
+            kind = ""
+        elif RULE.match(rest):
+            kind = ""
+        elif m := FENCE.match(rest):
+            kind, lines, end = "code", [], re.compile("^ {0,3}%s{%d,} *$" % (m[1][0], len(m[1])))
+        elif ends := [last for first, last in HTML_BLOCKS[:-1 if paragraph and not lazy else None]
+                      if first.match(rest)]:
+            kind, lines, end = "html", [rest], ends[0]
+            found.append((kind, number, lines))
+            if end.search(rest):
+                kind = ""
+        elif kind == "table" and not lazy and (row := cells(rest)):
+            found += [("cell", number, [cell]) for cell in row[:width]]
+        elif (paragraph and not lazy and DELIMITER_ROW.match(rest)
+              and len(cells(lines[-1])) == len(cells(rest))):
+            header = cells(lines.pop())
+            found += [("cell", number - 1, [cell]) for cell in header]
+            kind, width = "table", len(header)
+        elif paragraph:
+            lines.append(rest.lstrip())
+        else:
+            kind, lines = "paragraph", [rest.lstrip()]
+            found.append((kind, number, lines))
+        if not (paragraph and kind == "paragraph"):  # only a paragraph may go on lazily
+            del containers[depth:]
+    return found
+
+
+def inline(source: str, number: int, labels: set[str]) -> tuple[list[tuple[int, str, str]], str]:
+    """Return the links and <a> names in the text that starts on line number, and its words.
+
+    Markup leaves punctuation in the words, which slug() drops.
+    """
+    found: list[tuple[int, str, str]] = []
+    words: list[str] = []
+    openers: list[tuple[str, int, int, int]] = []  # each "[" or "![" that may start a link
+    pos = 0
+    while m := TOKEN.search(source, pos):
+        words.append(source[pos:m.start()])
+        pos = m.end()
+        if m["html"]:
+            found += Tags(m[0], number + source.count("\n", 0, m.start())).found
+            words.append("<>")
+        elif m["code"]:
+            code = m["code"].replace("\n", " ").replace("_", "\0")
+            padded = code[0] == code[-1] == " " and code.strip()
+            words.append(f"`{code[1:-1] if padded else code}`")
+        elif m[0] in ("[", "!["):
+            openers.append((m[0], pos, len(found), len(words)))
+            words.append("[")
+        elif m[0] == "]" and openers:
+            words.append("]")
+            opener, start, links, shown = openers.pop()
+            target = TARGET.match(source, pos)
+            label = None if target else REFERENCE.match(source, pos)
+            name = label and fold(label[1]) or fold(source[start:m.start()])
+            if not opener or not target and name not in labels:
+                continue
+            pos = (target or label or m).end()
+            if opener == "![":  # the alternative text of an image is not visible
+                del found[links:], words[shown + 1:]
+            else:  # a link cannot hold another one, so the brackets around it start none
+                openers = [other if other[0] == "![" else ("", *other[1:]) for other in openers]
+            if target and target["dest"]:
+                line = number + source.count("\n", 0, target.start("dest"))
+                found.append((line, "link", address(target["dest"])))
+        else:
+            words.append(unescape(m[0]).replace("_", "\0"))
+    text = "".join([*words, source[pos:]])
+    while EMPHASIS.search(text):
+        text = EMPHASIS.sub(r"\2", text)
+    return found, text.replace("\0", "_")
+
+
+def scan(text: str) -> list[tuple[int, str, str]]:
+    """List the (line number, kind, value) of each "link" target, <a> "id" and "heading"."""
+    found: list[tuple[int, str, str]] = []
+    sources, labels = [], set()
+    for kind, number, lines in blocks(text):
+        source = "\n".join(lines)
+        # A paragraph can start with link reference definitions.
+        while kind in ("paragraph", "underlined") and (m := DEFINITION.match(source)):
+            labels.add(fold(m[1]))
+            line = number + source.count("\n", 0, m.start("dest"))
+            found.append((line, "link", address(m["dest"])))
+            number += m[0].count("\n")
+            source = source[m.end():]
+        sources.append((kind, number, source.rstrip()))
+    for kind, number, source in sources:  # now that all labels are known
+        if kind == "html":
+            found += Tags(source, number).found
+            continue
+        links, words = inline(source, number, labels)
+        found += links
+        if kind in ("heading", "underlined"):
+            found.append((number, "heading", words))
+    return sorted(found, key=lambda item: item[0])
 
 
 def anchors(path: Path) -> set[str]:
     found: set[str] = set()
     seen: dict[str, int] = {}
-    text = path.read_text(encoding="utf-8")
-    unfenced = strip_fences(text)
-    for line in unfenced.splitlines():
-        m = HEADING.match(line)
-        if not m:
-            continue
-        base = slug(m.group(2))
-        n = seen.get(base, 0)
-        seen[base] = n + 1
-        found.add(base if n == 0 else f"{base}-{n}")
-    stripped = strip_inline_code_blocks(text)
-    for block in re.split(r"\n[ \t]*\n", stripped):
-        for tag in ANCHOR_TAG.finditer(block):
-            for attr in HTML_ATTR.finditer(tag.group(1)):
-                if attr.group(1).lower() in ("id", "name"):
-                    val = attr.group(2) or attr.group(3) or attr.group(4) or ""
-                    if val:
-                        found.add(val.lower())
+    for _, kind, value in scan(path.read_text(encoding="utf-8")):
+        if kind == "id":
+            found.add(value.lower())
+        elif kind == "heading" and (base := slug(value)):
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            found.add(base if n == 0 else f"{base}-{n}")
     return found
 
 
-def link_targets(text: str):
-    stripped = strip_inline_code_blocks(text)
-    for number, line in enumerate(stripped.splitlines(), 1):
-        for m in LINK.finditer(line):
-            yield number, m.group(1) or m.group(2)
-        for m in HREF.finditer(line):
-            yield number, m.group(1)
+def link_targets(text: str) -> list[tuple[int, str]]:
+    return [(number, value) for number, kind, value in scan(text) if kind == "link"]
 
 
 def check(root: Path, repo: str) -> list[str]:

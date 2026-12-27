@@ -100,392 +100,59 @@ class CheckDocsTests(unittest.TestCase):
         errors = self.run_check({"README.md": "[up](../outside.md)\n"})
         self.assertEqual(errors, ["README.md:1: link leaves the repository: ../outside.md"])
 
-    def test_nested_longer_backtick_fence_ignores_inner_fence(self):
-        doc = (
-            "````markdown\n"
-            "```\n"
-            "[fake1](missing1.md)\n"
-            "```\n"
-            "[fake2](missing2.md)\n"
-            "````\n"
-            "[real](missing3.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, ["README.md:7: missing link target: missing3.md"])
+    def test_only_links_that_github_renders_are_checked(self):
+        for name, text, expected in (
+            ("fence closed only by its own character, as long, with nothing after it",
+             "````\n```\n[a](no.md)\n~~~\n````python\n[b](no.md)\n`````\n[c](yes.md)\n", [(8, "yes.md")]),
+            ("closing fence indented too far",
+             "```\n    ```\n[a](no.md)\n   ```\n[b](yes.md)\n", [(5, "yes.md")]),
+            ("closing fence indented in a list item",
+             "- x\n\n  ```\n      ```\n  [a](no.md)\n     ```\n  [b](yes.md)\n", [(7, "yes.md")]),
+            ("fence that ends with its quote", "> ```\n> [a](no.md)\n\n[b](yes.md)\n", [(4, "yes.md")]),
+            ("code span that looks like a fence",
+             "```x``` [a](yes.md)\n[b](yes.md)\n", [(1, "yes.md"), (2, "yes.md")]),
+            ("indented code", "x\n\n    [a](no.md)\n\n- y\n\n    [b](yes.md)\n", [(7, "yes.md")]),
+            ("double backticks", "``[a](no.md) ` [b](no.md)`` [c](yes.md)\n", [(1, "yes.md")]),
+            ("code span over two lines", "`x\n[a](no.md)` [b](yes.md)\n", [(2, "yes.md")]),
+            ("stray backticks in two items", "- a `\n- [b](yes.md) `\n", [(2, "yes.md")]),
+            ("escaped backtick", "\\`[a](yes.md)`\n", [(1, "yes.md")]),
+            ("code spans in table cells",
+             "| a | b |\n| - | - |\n| ` | [a](yes.md) ` |\n| `x \\| [b](no.md)` | y |\n", [(3, "yes.md")]),
+            ("item 2 cannot interrupt a paragraph", "a `x\n2. [b](no.md)`\n", []),
+            ("item 2 below a quote starts a list", "> a `x\n2. [b](yes.md)`\n", [(2, "yes.md")]),
+            ("comment", "<!-- [a](no.md)\n\n<a href='no.md'> -->\n[b](yes.md)\n", [(4, "yes.md")]),
+            ("wrapped links", "[a\nb](yes.md) [c](\nyes.md)\n", [(2, "yes.md"), (3, "yes.md")]),
+            ("badge", "[![a](yes.svg)](yes.md)\n", [(1, "yes.svg"), (1, "yes.md")]),
+            ("reference definition, not a footnote",
+             "[a][b] [^1]\n\n[b]: yes.md 'title'\n\n[^1]: no\n", [(3, "yes.md")]),
+            ("parentheses in a target", "[a](yes(1).md)\n", [(1, "yes(1).md")]),
+            ("link that is never closed",
+             "[a](docs/guide-to-the-first-steps.md and [b](yes.md)\n", [(1, "yes.md")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(list(check_docs.link_targets(text)), expected)
 
-    def test_longer_closing_fence_and_trailing_spaces_close_fence(self):
-        doc = (
-            "```\n"
-            "[fake1](missing1.md)\n"
-            "`````\n"
-            "[real1](missing2.md)\n"
-            "~~~\n"
-            "[fake2](missing3.md)\n"
-            "~~~   \n"
-            "[real2](missing4.md)\n"
-        )
-        self.assertEqual(
-            list(check_docs.link_targets(doc)),
-            [(4, "missing2.md"), (8, "missing4.md")],
-        )
-
-    def test_mismatched_fence_chars_info_strings_and_indented_closers(self):
-        doc = (
-            "~~~markdown\n"
-            "```\n"
-            "[fake1](missing1.md)\n"
-            "```\n"
-            "[fake2](missing2.md)\n"
-            "~~~\n"
-            "[real1](missing3.md)\n"
-            "```markdown\n"
-            "~~~~\n"
-            "[fake3](missing4.md)\n"
-            "```python\n"
-            "[fake4](missing5.md)\n"
-            "    ```\n"
-            "[fake5](missing6.md)\n"
-            "```\n"
-            "[real2](missing7.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:7: missing link target: missing3.md",
-            "README.md:16: missing link target: missing7.md",
-        ])
-
-    def test_nested_fences_do_not_expose_code_headings_as_anchors(self):
-        errors = self.run_check({
-            "README.md": "[a](g.md#inner-heading) [b](g.md#tilde-heading)\n",
-            "g.md": (
-                "````markdown\n"
-                "```\n"
-                "## Inner heading\n"
-                "```\n"
-                "````\n"
-                "~~~markdown\n"
-                "## Tilde heading\n"
-                "~~~\n"
-            ),
-        })
-        self.assertEqual(errors, [
-            "README.md:1: missing heading anchor: g.md#inner-heading",
-            "README.md:1: missing heading anchor: g.md#tilde-heading",
-        ])
-
-    def test_multi_backtick_inline_code_is_ignored(self):
-        doc = (
-            "``[fake1](missing1.md)``\n"
-            "``use `ticks` and [fake2](missing2.md)``\n"
-            "``use ```triple``` and [fake3](missing3.md)``\n"
-            "text ```[fake4](missing4.md)``` more\n"
-            "``<a href=\"missing5.md\">x</a>``\n"
-            "``[fake6](missing6.md)`` and [real](broken.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, ["README.md:6: missing link target: broken.md"])
-
-    def test_inline_code_unmatched_backticks_escapes_and_link_text(self):
-        doc = (
-            "Use `` then [real1](missing1.md) and `[ignored](nope1.md)`\n\n"
-            "\\`[real2](missing2.md)`\n\n"
-            "\\\\`[ignored](nope2.md)`\n\n"
-            "`path\\` and [real3](missing3.md)\n\n"
-            "[`code`](missing4.md) and [`` `code` ``](missing5.md)\n\n"
-            "[not-a-link]`code`(missing6.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:1: missing link target: missing1.md",
-            "README.md:3: missing link target: missing2.md",
-            "README.md:7: missing link target: missing3.md",
-            "README.md:9: missing link target: missing4.md",
-            "README.md:9: missing link target: missing5.md",
-        ])
-
-    def test_leading_inline_triple_backticks_do_not_open_fence(self):
-        doc = (
-            "```inline```\n"
-            "```[fake](nope.md)``` and [same-line](missing1.md)\n"
-            "[later](missing2.md)\n"
-            "````quad````\n"
-            "``` info with `tick\n"
-            "[after-info](missing3.md)\n"
-            "~~~ ```\n"
-            "[inside-tilde](nope2.md)\n"
-            "~~~\n"
-            "## Heading After Inline\n"
-            "[ok](#heading-after-inline)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:2: missing link target: missing1.md",
-            "README.md:3: missing link target: missing2.md",
-            "README.md:6: missing link target: missing3.md",
-        ])
-
-    def test_mixed_case_html_anchors_match_case_insensitively(self):
-        target = (
-            "<a id=\"CES-2027\"></a>\n"
-            "<a name='FooBar'></a>\n"
-            "<A ID=\"UpperTag\"></A>\n"
-            "<a class=\"anchor\" id=\"WithClass\"></a>\n"
-            "<a id=\"FirstId\" name=\"SecondName\"></a>\n"
-            "## Section <a id=\"InlineAnchor\"></a>\n"
-            "<a href=\"g.md?id='NotAnAnchor'\">link</a>\n"
-            "<a data-id=\"NotAnAnchor2\"></a>\n"
-            "`<a id=\"code-span-anchor\"></a>`\n"
-            "```html\n"
-            "<a id=\"fenced-anchor\"></a>\n"
-            "```\n"
-        )
-        readme = (
-            "[1](g.md#CES-2027) [2](g.md#ces-2027) "
-            "[3](g.md#FooBar) [4](g.md#foobar) "
-            "[5](g.md#uppertag) [6](g.md#UpperTag) "
-            "[7](g.md#withclass) [8](g.md#firstid) [9](g.md#secondname) "
-            "[10](g.md#section) [11](g.md#inlineanchor) [12](g.md#InlineAnchor)\n"
-            "[b1](g.md#notananchor) [b2](g.md#notananchor2) "
-            "[b3](g.md#code-span-anchor) [b4](g.md#fenced-anchor)\n"
-        )
-        errors = self.run_check({"README.md": readme, "g.md": target})
-        self.assertEqual(errors, [
-            "README.md:2: missing heading anchor: g.md#notananchor",
-            "README.md:2: missing heading anchor: g.md#notananchor2",
-            "README.md:2: missing heading anchor: g.md#code-span-anchor",
-            "README.md:2: missing heading anchor: g.md#fenced-anchor",
-        ])
-
-    def test_indented_top_level_fence_not_closed_by_four_space_inner_fence(self):
-        doc = (
-            " ```markdown\n"
-            "    ```\n"
-            "[still-code1](missing1.md)\n"
-            " ```\n"
-            "[real1](broken1.md)\n"
-            "  ```markdown\n"
-            "\t```\n"
-            "[still-code2](missing2.md)\n"
-            "```\n"
-            "[real2](broken2.md)\n"
-            "   ~~~\n"
-            "    ~~~\n"
-            "[still-code3](missing3.md)\n"
-            "~~~\n"
-            "[real3](broken3.md)\n"
-            "- item\n\n"
-            "    ```markdown\n"
-            "        ```\n"
-            "    [still-code4](missing4.md)\n"
-            "    ```\n"
-            "[real4](broken4.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:5: missing link target: broken1.md",
-            "README.md:10: missing link target: broken2.md",
-            "README.md:15: missing link target: broken3.md",
-            "README.md:22: missing link target: broken4.md",
-        ])
-
-    def test_multiline_html_anchor_tags_are_collected_and_scoped(self):
-        target = (
-            "<a\n"
-            "  id=\"MultiLine\"></a>\n"
-            "<A\n"
-            "  class=\"anchor\"\n"
-            "  NAME=\"MultiUpper\"\n"
-            "></A>\n"
-            "<a\n"
-            "  href=\"g.md?id='NotAnchor'\"\n"
-            "  id=\"AfterHref\"\n"
-            ">link</a>\n"
-            "Code `<a\n"
-            "  id=\"in-code\"></a>` span\n"
-            "```html\n"
-            "<a\n"
-            "  id=\"in-fence\"></a>\n"
-            "```\n"
-            "Compare x <a in math.\n\n"
-            "Later paragraph mentions id=\"across-blank\" and y > 0.\n"
-        )
-        readme = (
-            "[1](g.md#MultiLine) [2](g.md#multiline) "
-            "[3](g.md#multiupper) [4](g.md#AfterHref) [5](g.md#afterhref)\n"
-            "[b1](g.md#notanchor) [b2](g.md#in-code) "
-            "[b3](g.md#in-fence) [b4](g.md#across-blank)\n"
-        )
-        errors = self.run_check({"README.md": readme, "g.md": target})
-        self.assertEqual(errors, [
-            "README.md:2: missing heading anchor: g.md#notanchor",
-            "README.md:2: missing heading anchor: g.md#in-code",
-            "README.md:2: missing heading anchor: g.md#in-fence",
-            "README.md:2: missing heading anchor: g.md#across-blank",
-        ])
-
-    def test_multiline_inline_code_spans_are_ignored_and_preserve_line_numbers(self):
-        doc = (
-            "See `wrapped\n"
-            "[fake1](missing1.md)` and [real1](broken1.md)\n\n"
-            "Run ``echo `hi`\n"
-            "| [fake2](missing2.md)\n"
-            "done``\n"
-            "[real2](broken2.md)\n\n"
-            "- Item with `wrapped\n"
-            "  [fake3](missing3.md)` ok\n"
-            "- Item with stray `\n"
-            "- Next item [real3](broken3.md) and `ok`\n\n"
-            "Paragraph with stray `\n\n"
-            "Next paragraph [real4](broken4.md) and `ok`\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:2: missing link target: broken1.md",
-            "README.md:7: missing link target: broken2.md",
-            "README.md:12: missing link target: broken3.md",
-            "README.md:16: missing link target: broken4.md",
-        ])
-
-    def test_list_and_blockquote_nested_closing_fence_indentation(self):
-        doc = (
-            "- item\n\n"
-            "  ```markdown\n"
-            "  [inside1](missing1.md)\n"
-            "    ```\n"
-            "  [real1](broken1.md)\n\n"
-            "- item2\n\n"
-            "  ```markdown\n"
-            "  [inside2](missing2.md)\n"
-            "     ```\n"
-            "  [real2](broken2.md)\n\n"
-            "- item3\n\n"
-            "  ```markdown\n"
-            "  [inside3](missing3.md)\n"
-            "      ```\n"
-            "  [still-inside](missing4.md)\n"
-            "  ```\n"
-            "  [real3](broken3.md)\n\n"
-            "- item4\n\n"
-            "  ```markdown\n"
-            "  [inside4](missing5.md)\n"
-            "\t```\n"
-            "  [real4](broken4.md)\n\n"
-            "- outer\n"
-            "  - inner\n\n"
-            "    ```markdown\n"
-            "    [inside5](missing6.md)\n"
-            "      ```\n"
-            "    [real5](broken5.md)\n\n"
-            "- ```markdown\n"
-            "  [inside6](missing7.md)\n"
-            "    ```\n"
-            "  [real6](broken6.md)\n\n"
-            "- unclosed\n\n"
-            "  ```markdown\n"
-            "  [inside7](missing8.md)\n\n"
-            "[real7](broken7.md)\n\n"
-            "> ```markdown\n"
-            "> [inside8](missing9.md)\n"
-            ">     ```\n"
-            "> [still-quoted](missing10.md)\n"
-            ">   ```\n"
-            "> [real8](broken8.md)\n\n"
-            "> - quoted-list\n"
-            ">\n"
-            ">   ```markdown\n"
-            ">   [inside9](missing11.md)\n"
-            ">     ```\n"
-            ">   [real9](broken9.md)\n\n"
-            "~~~~markdown\n"
-            "~~~\n"
-            "[inside10](missing12.md)\n"
-            "~~~~\n"
-            "[real10](broken10.md)\n\n"
-            "| a | b |\n"
-            "| --- | --- |\n"
-            "| 1 | 2 |\n"
-            "2. after-table\n\n"
-            "   ```markdown\n"
-            "   [inside11](missing13.md)\n"
-            "     ```\n"
-            "   [real11](broken11.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:6: missing link target: broken1.md",
-            "README.md:13: missing link target: broken2.md",
-            "README.md:22: missing link target: broken3.md",
-            "README.md:29: missing link target: broken4.md",
-            "README.md:37: missing link target: broken5.md",
-            "README.md:42: missing link target: broken6.md",
-            "README.md:49: missing link target: broken7.md",
-            "README.md:56: missing link target: broken8.md",
-            "README.md:63: missing link target: broken9.md",
-            "README.md:69: missing link target: broken10.md",
-            "README.md:79: missing link target: broken11.md",
-        ])
-
-    def test_multiline_inline_code_respects_paragraph_interruption_rules(self):
-        doc = (
-            "Run `tool\n"
-            "| [fake1](missing1.md) |\n"
-            "done`\n\n"
-            "Run `tool\n"
-            "2. [fake2](missing2.md)\n"
-            "done`\n\n"
-            "Run `tool\n"
-            "2) [fake3](missing3.md)\n"
-            "done`\n\n"
-            "Run `tool\n"
-            "1.\n"
-            "[fake4](missing4.md)`\n\n"
-            "Run `tool\n"
-            "+\n"
-            "[fake5](missing5.md)`\n\n"
-            "Run `tool\n"
-            "| a | [fake6](missing6.md) |\n"
-            "| --- |\n"
-            "done`\n\n"
-            "Run `stray1\n"
-            "1. [real1](broken1.md) `ok`\n\n"
-            "Run `stray2\n"
-            "1) [real2](broken2.md) `ok`\n\n"
-            "2. item `stray3\n"
-            "3. [real3](broken3.md) `ok`\n\n"
-            "| Col 1 | Col 2 |\n"
-            "| --- | --- |\n"
-            "| stray ` | [real4](broken4.md) `ok` |\n"
-            "| `x \\| [fake7](missing7.md)` | [real5](broken5.md) |\n\n"
-            "Intro `stray4\n"
-            "| Col 1 | Col 2 |\n"
-            "| --- | --- |\n"
-            "| [real6](broken6.md) | `ok` |\n\n"
-            "> Run `tool\n"
-            "> [fake8](missing8.md)\n"
-            "> done`\n"
-            ">\n"
-            "> stray `\n"
-            ">\n"
-            "> [real7](broken7.md) `ok`\n\n"
-            "> 10. item\n"
-            ">     ```markdown\n"
-            ">     [fake9](missing9.md)\n"
-            ">       ```\n"
-            ">     Run `tool\n"
-            ">     2. [fake10](missing10.md)\n"
-            ">     done` and [real8](broken8.md)\n"
-        )
-        errors = self.run_check({"README.md": doc})
-        self.assertEqual(errors, [
-            "README.md:27: missing link target: broken1.md",
-            "README.md:30: missing link target: broken2.md",
-            "README.md:33: missing link target: broken3.md",
-            "README.md:37: missing link target: broken4.md",
-            "README.md:38: missing link target: broken5.md",
-            "README.md:43: missing link target: broken6.md",
-            "README.md:51: missing link target: broken7.md",
-            "README.md:59: missing link target: broken8.md",
-        ])
+    def test_only_anchors_that_github_renders_are_found(self):
+        for name, text, found, missing in (
+            ("upper case", '<a id="CES-2027"></a> <A class="x" NAME=Second></A>\n',
+             ["CES-2027", "ces-2027", "second"], []),
+            ("tag over two lines", '<a\n  id="split"></a>\n', ["split"], []),
+            ("closing > read as a quote", '<a\n  id="split"\n></a>\n', [], ["split"]),
+            ("other attributes and tags, code and comments",
+             '<a data-id="a" href="?id=\'b\'"></a> <b id="c"></b> \\<a id="d"></a> `<a id="e"></a>`\n\n'
+             '    <a id="f"></a>\n\n```\n<a id="g"></a>\n## H\n```\n<!-- <a id="i"></a> -->\n',
+             [], ["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+            ("underlined, quoted and listed headings",
+             "One\n===\n\n> ## Two\n\n- # Three\n", ["one", "two", "three"], []),
+            ("anchor in a heading", '## <a id="X"></a>One\n\n<a id="Y"></a>Two\n---\n',
+             ["x", "one", "y", "two"], []),
+            ("markup in a heading",
+             "## [A](g.md) `x_1` _y_ &amp; ![no](g.md)z\n", ["a-x_1-y--z"], []),
+        ):
+            with self.subTest(name):
+                links = "".join(f"[x](g.md#{anchor})\n" for anchor in found + missing)
+                errors = self.run_check({"README.md": links, "g.md": text})
+                self.assertEqual([error.rpartition("#")[2] for error in errors], missing)
 
 
 if __name__ == "__main__":
