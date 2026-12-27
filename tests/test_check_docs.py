@@ -126,6 +126,9 @@ class CheckDocsTests(unittest.TestCase):
             ("reference definition, not a footnote",
              "[a][b] [^1]\n\n[b]: yes.md 'title'\n\n[^1]: no\n", [(3, "yes.md")]),
             ("parentheses in a target", "[a](yes(1).md)\n", [(1, "yes(1).md")]),
+            ("parentheses in parentheses, up to 32 deep",
+             f"[a](yes{'(1' * 32}{')' * 32}.md) [b](no{'(1' * 33}{')' * 33}.md)\n",
+             [(1, f"yes{'(1' * 32}{')' * 32}.md")]),
             ("link that is never closed",
              "[a](docs/guide-to-the-first-steps.md and [b](yes.md)\n", [(1, "yes.md")]),
         ):
