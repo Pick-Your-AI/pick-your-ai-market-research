@@ -346,6 +346,147 @@ class CheckDocsTests(unittest.TestCase):
             "README.md:16: missing link target: broken4.md",
         ])
 
+    def test_list_and_blockquote_nested_closing_fence_indentation(self):
+        doc = (
+            "- item\n\n"
+            "  ```markdown\n"
+            "  [inside1](missing1.md)\n"
+            "    ```\n"
+            "  [real1](broken1.md)\n\n"
+            "- item2\n\n"
+            "  ```markdown\n"
+            "  [inside2](missing2.md)\n"
+            "     ```\n"
+            "  [real2](broken2.md)\n\n"
+            "- item3\n\n"
+            "  ```markdown\n"
+            "  [inside3](missing3.md)\n"
+            "      ```\n"
+            "  [still-inside](missing4.md)\n"
+            "  ```\n"
+            "  [real3](broken3.md)\n\n"
+            "- item4\n\n"
+            "  ```markdown\n"
+            "  [inside4](missing5.md)\n"
+            "\t```\n"
+            "  [real4](broken4.md)\n\n"
+            "- outer\n"
+            "  - inner\n\n"
+            "    ```markdown\n"
+            "    [inside5](missing6.md)\n"
+            "      ```\n"
+            "    [real5](broken5.md)\n\n"
+            "- ```markdown\n"
+            "  [inside6](missing7.md)\n"
+            "    ```\n"
+            "  [real6](broken6.md)\n\n"
+            "- unclosed\n\n"
+            "  ```markdown\n"
+            "  [inside7](missing8.md)\n\n"
+            "[real7](broken7.md)\n\n"
+            "> ```markdown\n"
+            "> [inside8](missing9.md)\n"
+            ">     ```\n"
+            "> [still-quoted](missing10.md)\n"
+            ">   ```\n"
+            "> [real8](broken8.md)\n\n"
+            "> - quoted-list\n"
+            ">\n"
+            ">   ```markdown\n"
+            ">   [inside9](missing11.md)\n"
+            ">     ```\n"
+            ">   [real9](broken9.md)\n\n"
+            "~~~~markdown\n"
+            "~~~\n"
+            "[inside10](missing12.md)\n"
+            "~~~~\n"
+            "[real10](broken10.md)\n\n"
+            "| a | b |\n"
+            "| --- | --- |\n"
+            "| 1 | 2 |\n"
+            "2. after-table\n\n"
+            "   ```markdown\n"
+            "   [inside11](missing13.md)\n"
+            "     ```\n"
+            "   [real11](broken11.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, [
+            "README.md:6: missing link target: broken1.md",
+            "README.md:13: missing link target: broken2.md",
+            "README.md:22: missing link target: broken3.md",
+            "README.md:29: missing link target: broken4.md",
+            "README.md:37: missing link target: broken5.md",
+            "README.md:42: missing link target: broken6.md",
+            "README.md:49: missing link target: broken7.md",
+            "README.md:56: missing link target: broken8.md",
+            "README.md:63: missing link target: broken9.md",
+            "README.md:69: missing link target: broken10.md",
+            "README.md:79: missing link target: broken11.md",
+        ])
+
+    def test_multiline_inline_code_respects_paragraph_interruption_rules(self):
+        doc = (
+            "Run `tool\n"
+            "| [fake1](missing1.md) |\n"
+            "done`\n\n"
+            "Run `tool\n"
+            "2. [fake2](missing2.md)\n"
+            "done`\n\n"
+            "Run `tool\n"
+            "2) [fake3](missing3.md)\n"
+            "done`\n\n"
+            "Run `tool\n"
+            "1.\n"
+            "[fake4](missing4.md)`\n\n"
+            "Run `tool\n"
+            "+\n"
+            "[fake5](missing5.md)`\n\n"
+            "Run `tool\n"
+            "| a | [fake6](missing6.md) |\n"
+            "| --- |\n"
+            "done`\n\n"
+            "Run `stray1\n"
+            "1. [real1](broken1.md) `ok`\n\n"
+            "Run `stray2\n"
+            "1) [real2](broken2.md) `ok`\n\n"
+            "2. item `stray3\n"
+            "3. [real3](broken3.md) `ok`\n\n"
+            "| Col 1 | Col 2 |\n"
+            "| --- | --- |\n"
+            "| stray ` | [real4](broken4.md) `ok` |\n"
+            "| `x \\| [fake7](missing7.md)` | [real5](broken5.md) |\n\n"
+            "Intro `stray4\n"
+            "| Col 1 | Col 2 |\n"
+            "| --- | --- |\n"
+            "| [real6](broken6.md) | `ok` |\n\n"
+            "> Run `tool\n"
+            "> [fake8](missing8.md)\n"
+            "> done`\n"
+            ">\n"
+            "> stray `\n"
+            ">\n"
+            "> [real7](broken7.md) `ok`\n\n"
+            "> 10. item\n"
+            ">     ```markdown\n"
+            ">     [fake9](missing9.md)\n"
+            ">       ```\n"
+            ">     Run `tool\n"
+            ">     2. [fake10](missing10.md)\n"
+            ">     done` and [real8](broken8.md)\n"
+        )
+        errors = self.run_check({"README.md": doc})
+        self.assertEqual(errors, [
+            "README.md:27: missing link target: broken1.md",
+            "README.md:30: missing link target: broken2.md",
+            "README.md:33: missing link target: broken3.md",
+            "README.md:37: missing link target: broken4.md",
+            "README.md:38: missing link target: broken5.md",
+            "README.md:43: missing link target: broken6.md",
+            "README.md:51: missing link target: broken7.md",
+            "README.md:59: missing link target: broken8.md",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
