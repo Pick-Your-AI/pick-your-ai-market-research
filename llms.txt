@@ -10,6 +10,8 @@
 - [Local vocabulary & research roadmap](ROADMAP.md)
 - [Contribution, evidence, and routing rules](CONTRIBUTING.md)
 - [Agent instructions](AGENTS.md)
+- [Agent entry points and fixture candidates](AGENTS.md#agent-entry-points-and-fixture-candidates): where outside text reaches an agent in this repository, and which files and records should feed adversarial fixtures
+- [Inoculation and llms.txt check](tests/test_llms.py): keeps this file and the inoculation rules true, and scans tracked text for directives addressed to an AI
 - [Support and private-intake limits](SUPPORT.md)
 
 ## Shared Knowledge-Base & upstream boundaries
