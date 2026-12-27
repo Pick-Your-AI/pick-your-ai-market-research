@@ -121,6 +121,9 @@ class CheckDocsTests(unittest.TestCase):
             ("item 2 cannot interrupt a paragraph", "a `x\n2. [b](no.md)`\n", []),
             ("item 2 below a quote starts a list", "> a `x\n2. [b](yes.md)`\n", [(2, "yes.md")]),
             ("comment", "<!-- [a](no.md)\n\n<a href='no.md'> -->\n[b](yes.md)\n", [(4, "yes.md")]),
+            ("HTML in a block and in a paragraph",
+             'x\n\n<p>\n<img src="yes.svg">\n</p>\n\ny\n<a href="yes.md">z</a>\n',
+             [(4, "yes.svg"), (8, "yes.md")]),
             ("wrapped links", "[a\nb](yes.md) [c](\nyes.md)\n", [(2, "yes.md"), (3, "yes.md")]),
             ("badge", "[![a](yes.svg)](yes.md)\n", [(1, "yes.svg"), (1, "yes.md")]),
             ("reference definition, not a footnote",
@@ -129,6 +132,8 @@ class CheckDocsTests(unittest.TestCase):
             ("parentheses in parentheses, up to 32 deep",
              f"[a](yes{'(1' * 32}{')' * 32}.md) [b](no{'(1' * 33}{')' * 33}.md)\n",
              [(1, f"yes{'(1' * 32}{')' * 32}.md")]),
+            ("backslashes in a title in parentheses",
+             "[a](yes.md (C:\\temp)) [b](yes.md (c\\(d\\)))\n", [(1, "yes.md"), (1, "yes.md")]),
             ("link that is never closed",
              "[a](docs/guide-to-the-first-steps.md and [b](yes.md)\n", [(1, "yes.md")]),
         ):
